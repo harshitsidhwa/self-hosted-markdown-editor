@@ -84,7 +84,15 @@ services:
       REDIS_HOST: ${REDIS_HOST}
       REDIS_PORT: ${REDIS_PORT}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Storage — set STORAGE_PROVIDER=s3 and supply AWS_* vars to use S3 instead
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-local}
       MARKDOWN_DIR: /app/data/markdown
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-}
+      AWS_S3_PREFIX: ${AWS_S3_PREFIX:-markdown/}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    # markdown_data volume is only used when STORAGE_PROVIDER=local
     volumes:
       - markdown_data:/app/data/markdown
     ports:
