@@ -3,19 +3,9 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import {
-  getCachedDocument,
-  setCachedDocument,
-  invalidateCachedDocument,
-} from "@/lib/redis";
-import {
-  resolveFilePath,
-  writeMarkdownFile,
-  readMarkdownFile,
-  deleteMarkdownFile,
-  countWords,
-  generateSlug,
-} from "@/lib/filesystem";
+import { getStorageProvider } from "@/lib/storage";
+import { getCachedDocument, setCachedDocument, invalidateCachedDocument } from "@/lib/redis";
+import { countWords, generateSlug } from "@/lib/filesystem";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -37,7 +27,12 @@ function formatDoc(doc: {
   id: string; title: string; slug: string; wordCount: number;
   tags: string; isPublic: boolean; createdAt: Date; updatedAt: Date;
 }) {
-  return { ...doc, tags: parseTags(doc.tags), createdAt: doc.createdAt.toISOString(), updatedAt: doc.updatedAt.toISOString() };
+  return {
+    ...doc,
+    tags: parseTags(doc.tags),
+    createdAt: doc.createdAt.toISOString(),
+    updatedAt: doc.updatedAt.toISOString(),
+  };
 }
 
 const DOC_SELECT = {
@@ -79,7 +74,6 @@ export async function GET(req: NextRequest) {
     const id = searchParams.get("id");
     const tag = searchParams.get("tag");
 
-    // Public single doc — no auth required
     if (id) {
       const session = await getServerSession(authOptions);
       const userId = session?.user?.id;
@@ -97,7 +91,7 @@ export async function GET(req: NextRequest) {
 
       let content = await getCachedDocument(id);
       if (content === null) {
-        content = await readMarkdownFile(document.filePath);
+        content = await getStorageProvider().read(document.filePath);
         await setCachedDocument(id, content);
       }
 
@@ -105,7 +99,6 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ...formatDoc(rest), content });
     }
 
-    // List — requires auth
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) return unauthorized();
     const userId = session.user.id;
@@ -142,13 +135,14 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) return badRequest(parsed.error.errors[0]?.message ?? "Invalid request");
 
     const { title, content, tags, isPublic } = parsed.data;
+    const storage = getStorageProvider();
 
     let slug = generateSlug(title);
     const existing = await prisma.document.findFirst({ where: { userId, slug }, select: { id: true } });
     if (existing) slug = `${slug}-${Date.now()}`;
 
-    const filePath = resolveFilePath(slug, userId);
-    await writeMarkdownFile(filePath, content);
+    const filePath = storage.resolvePath(userId, slug);
+    await storage.write(filePath, content);
 
     const document = await prisma.document.create({
       data: { title, slug, filePath, userId, wordCount: countWords(content), tags: serializeTags(tags), isPublic },
@@ -191,7 +185,7 @@ export async function PATCH(req: NextRequest) {
     if (isPublic !== undefined) updateData.isPublic = isPublic;
 
     if (content !== undefined) {
-      await writeMarkdownFile(existing.filePath, content);
+      await getStorageProvider().write(existing.filePath, content);
       updateData.wordCount = countWords(content);
       await invalidateCachedDocument(id);
       await setCachedDocument(id, content);
@@ -220,11 +214,14 @@ export async function DELETE(req: NextRequest) {
     if (!parsed.success) return badRequest(parsed.error.errors[0]?.message ?? "Invalid request");
 
     const { id } = parsed.data;
-    const existing = await prisma.document.findFirst({ where: { id, userId, isActive: true }, select: { id: true, filePath: true } });
+    const existing = await prisma.document.findFirst({
+      where: { id, userId, isActive: true },
+      select: { id: true, filePath: true },
+    });
     if (!existing) return notFound();
 
     await prisma.document.update({ where: { id }, data: { isActive: false, updatedAt: new Date() } });
-    await deleteMarkdownFile(existing.filePath);
+    await getStorageProvider().delete(existing.filePath);
     await invalidateCachedDocument(id);
 
     return NextResponse.json({ success: true });
